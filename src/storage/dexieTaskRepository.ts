@@ -16,10 +16,29 @@ import {
   type TaskRepository,
 } from './taskRepository';
 
+function generateFallbackUuid(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  // RFC 4122 v4: версия 4 и вариант 10xx.
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function defaultGenerateId(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return generateFallbackUuid();
+}
+
 export interface DexieTaskRepositoryOptions {
   /** Источник текущего времени (для детерминированных тестов). */
   now?: () => Date;
-  /** Генератор id задач (по умолчанию `crypto.randomUUID`). */
+  /** Генератор id задач (по умолчанию `crypto.randomUUID` с фолбэком на `crypto.getRandomValues`). */
   generateId?: () => string;
 }
 
@@ -35,7 +54,7 @@ export class DexieTaskRepository implements TaskRepository {
   ) {
     this.db = db;
     this.now = options.now ?? (() => new Date());
-    this.generateId = options.generateId ?? (() => crypto.randomUUID());
+    this.generateId = options.generateId ?? defaultGenerateId;
   }
 
   private timestamp(): string {

@@ -1,5 +1,5 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreateTaskInput, Task } from '../domain/task';
 import { TaskValidationError } from '../domain/validation';
 import { LifeQuestDB } from './db';
@@ -45,6 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   db.close();
 });
 
@@ -113,8 +114,27 @@ describe('DexieTaskRepository', () => {
       const task = await defaultRepo.createTask({ title: 'A', kind: 'one_off' });
 
       expect(task.id).toMatch(
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       );
+    });
+
+    it('генерирует UUID v4 через crypto.getRandomValues, если crypto.randomUUID недоступен', async () => {
+      const realCrypto = globalThis.crypto;
+      vi.stubGlobal('crypto', {
+        getRandomValues: realCrypto.getRandomValues.bind(realCrypto),
+      });
+
+      const defaultRepo = new DexieTaskRepository(db);
+      const first = await defaultRepo.createTask({ title: 'A', kind: 'one_off' });
+      const second = await defaultRepo.createTask({ title: 'B', kind: 'one_off' });
+
+      expect(first.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(second.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(first.id).not.toBe(second.id);
     });
   });
 
@@ -209,6 +229,25 @@ describe('DexieTaskRepository', () => {
       ).toBe(false);
     });
 
+    it('при редактировании выполненной one_off без смены типа сохраняет isCompleted и completedAt', async () => {
+      const created = await createOneOff({ dueDate: '2026-12-29' });
+      const completedAt = advance();
+      await repo.toggleOneOffTask(created.id);
+      const updatedAt = advance(60_000);
+
+      const updated = await repo.updateTask(created.id, {
+        title: 'Обновлённое название',
+        priority: 'high',
+      });
+
+      expect(updated.isCompleted).toBe(true);
+      expect(updated.completedAt).toBe(completedAt);
+      expect(updated.updatedAt).toBe(updatedAt);
+      expect(updated.title).toBe('Обновлённое название');
+      expect(updated.priority).toBe('high');
+      expect(await db.tasks.get(created.id)).toEqual(updated);
+    });
+
     describe('обновление только endTime при сохранённом startTime', () => {
       it('принимает endTime позже сохранённого startTime', async () => {
         const created = await createOneOff({ startTime: '09:00' });
@@ -253,15 +292,62 @@ describe('DexieTaskRepository', () => {
           repo.updateTask(created.id, { endTime: '10:00' }),
         ).rejects.toBeInstanceOf(TaskValidationError);
       });
+
+      it('очищает только endTime через null и пустую строку, сохраняя startTime', async () => {
+        const first = await createOneOff({
+          startTime: '09:00',
+          endTime: '10:00',
+        });
+        const clearedWithNull = await repo.updateTask(first.id, {
+          endTime: null,
+        });
+        expect(clearedWithNull.startTime).toBe('09:00');
+        expect(clearedWithNull.endTime).toBeNull();
+        expect(await db.tasks.get(first.id)).toEqual(clearedWithNull);
+
+        const second = await createOneOff({
+          startTime: '11:00',
+          endTime: '12:00',
+        });
+        const clearedWithEmpty = await repo.updateTask(second.id, {
+          endTime: '',
+        });
+        expect(clearedWithEmpty.startTime).toBe('11:00');
+        expect(clearedWithEmpty.endTime).toBeNull();
+        expect(await db.tasks.get(second.id)).toEqual(clearedWithEmpty);
+      });
     });
 
-    it('отклоняет удаление startTime при сохранённом endTime', async () => {
-      const created = await createOneOff({ startTime: '09:00', endTime: '10:00' });
+    describe('обновление только startTime при сохранённом endTime', () => {
+      it('отклоняет сдвиг startTime на значение >= сохранённого endTime', async () => {
+        const created = await createOneOff({
+          startTime: '09:00',
+          endTime: '10:00',
+        });
 
-      await expect(
-        repo.updateTask(created.id, { startTime: null }),
-      ).rejects.toBeInstanceOf(TaskValidationError);
-      expect(await db.tasks.get(created.id)).toEqual(created);
+        await expect(
+          repo.updateTask(created.id, { startTime: '10:00' }),
+        ).rejects.toBeInstanceOf(TaskValidationError);
+        await expect(
+          repo.updateTask(created.id, { startTime: '10:30' }),
+        ).rejects.toBeInstanceOf(TaskValidationError);
+        expect(await db.tasks.get(created.id)).toEqual(created);
+      });
+
+      it('отклоняет удаление startTime через null и пустую строку при сохранённом endTime', async () => {
+        const created = await createOneOff({
+          startTime: '09:00',
+          endTime: '10:00',
+        });
+
+        await expect(
+          repo.updateTask(created.id, { startTime: null }),
+        ).rejects.toBeInstanceOf(TaskValidationError);
+        await expect(
+          repo.updateTask(created.id, { startTime: '' }),
+        ).rejects.toBeInstanceOf(TaskValidationError);
+        expect(await db.tasks.get(created.id)).toEqual(created);
+      });
     });
 
     it('отклоняет пустое название и не меняет запись', async () => {
@@ -412,6 +498,25 @@ describe('DexieTaskRepository', () => {
       expect(reopened.completedAt).toBeNull();
       expect(reopened.updatedAt).toBe(reopenedAt);
       expect(await db.tasks.get(created.id)).toEqual(reopened);
+    });
+
+    it('сериализует конкурентные вызовы toggleOneOffTask на одной задаче', async () => {
+      const created = await createOneOff();
+
+      const results = await Promise.all([
+        repo.toggleOneOffTask(created.id),
+        repo.toggleOneOffTask(created.id),
+        repo.toggleOneOffTask(created.id),
+      ]);
+
+      expect(results.map((task) => task.isCompleted)).toEqual([
+        true,
+        false,
+        true,
+      ]);
+      const stored = await db.tasks.get(created.id);
+      expect(stored?.isCompleted).toBe(true);
+      expect(stored?.completedAt).not.toBeNull();
     });
 
     it('бросает TaskKindMismatchError для daily и не меняет задачу', async () => {

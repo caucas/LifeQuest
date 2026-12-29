@@ -185,7 +185,7 @@ export function validateTaskFields(
     issues.push({
       field: 'dueDate',
       code: 'INVALID_DATE',
-      message: 'Дата должна быть в формате ГГГГ-ММ-ДД.',
+      message: 'Укажите корректную дату.',
     });
   }
 
@@ -198,14 +198,14 @@ export function validateTaskFields(
     issues.push({
       field: 'startTime',
       code: 'INVALID_TIME',
-      message: 'Время начала должно быть в формате ЧЧ:мм.',
+      message: 'Укажите корректное время начала.',
     });
   }
   if (!endTimeValid) {
     issues.push({
       field: 'endTime',
       code: 'INVALID_TIME',
-      message: 'Время окончания должно быть в формате ЧЧ:мм.',
+      message: 'Укажите корректное время окончания.',
     });
   }
 
@@ -226,7 +226,8 @@ export function validateTaskFields(
     issues.push({
       field: 'endTime',
       code: 'END_TIME_NOT_AFTER_START_TIME',
-      message: 'Время окончания должно быть позже времени начала.',
+      message:
+        'Время окончания должно быть позже времени начала (в пределах одного дня).',
     });
   }
 
@@ -268,7 +269,7 @@ export function assertValidDateString(
       {
         field,
         code: 'INVALID_DATE',
-        message: 'Дата должна быть в формате ГГГГ-ММ-ДД.',
+        message: 'Укажите корректную дату.',
       },
     ]);
   }

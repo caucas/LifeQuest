@@ -317,14 +317,56 @@ describe('validateTaskFields', () => {
     ]);
   });
 
-  it('возвращает сообщения на русском', () => {
-    const result = validateTaskFields({ ...base, endTime: '10:00' });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.issues[0]).toEqual({
+  it('возвращает понятные сообщения на русском', () => {
+    const missingStart = validateTaskFields({ ...base, endTime: '10:00' });
+    expect(missingStart.ok).toBe(false);
+    if (!missingStart.ok) {
+      expect(missingStart.issues[0]).toEqual({
         field: 'endTime',
         code: 'END_TIME_WITHOUT_START_TIME',
         message: 'Нельзя указать время окончания без времени начала.',
+      });
+    }
+
+    const badFormats = validateTaskFields({
+      ...base,
+      dueDate: '2026-02-30',
+      startTime: '25:00',
+      endTime: '9:00',
+    });
+    expect(badFormats.ok).toBe(false);
+    if (!badFormats.ok) {
+      expect(badFormats.issues).toEqual([
+        {
+          field: 'dueDate',
+          code: 'INVALID_DATE',
+          message: 'Укажите корректную дату.',
+        },
+        {
+          field: 'startTime',
+          code: 'INVALID_TIME',
+          message: 'Укажите корректное время начала.',
+        },
+        {
+          field: 'endTime',
+          code: 'INVALID_TIME',
+          message: 'Укажите корректное время окончания.',
+        },
+      ]);
+    }
+
+    const invertedRange = validateTaskFields({
+      ...base,
+      startTime: '18:00',
+      endTime: '17:00',
+    });
+    expect(invertedRange.ok).toBe(false);
+    if (!invertedRange.ok) {
+      expect(invertedRange.issues[0]).toEqual({
+        field: 'endTime',
+        code: 'END_TIME_NOT_AFTER_START_TIME',
+        message:
+          'Время окончания должно быть позже времени начала (в пределах одного дня).',
       });
     }
   });
