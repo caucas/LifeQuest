@@ -8,4 +8,11 @@ html,
 body,
 #root {
   min-height: 100dvh;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+input[type="date"],
+input[type="time"] {
+  color-scheme: dark;
 }
