@@ -9,6 +9,7 @@ import {
   selectDailyTasksForDate,
   selectDayOneOffTasks,
 } from './domain/todayView';
+import { isValidDateString } from './domain/validation';
 import {
   TaskKindMismatchError,
   TaskNotFoundError,
@@ -93,9 +94,15 @@ export function App({ repository, today }: AppProps) {
 
   const handleSelectDate = useCallback(
     (nextDate: string) => {
+      if (!isValidDateString(nextDate)) {
+        return;
+      }
+      if (nextDate !== selectedDate) {
+        setCompletionsVersion((version) => version + 1);
+      }
       setCustomSelectedDate(nextDate === activeToday ? null : nextDate);
     },
-    [activeToday],
+    [activeToday, selectedDate],
   );
 
   const handleRetryLoad = () => {
@@ -294,6 +301,8 @@ export function App({ repository, today }: AppProps) {
     try {
       const previousDueDate = sheet.task.dueDate;
       const previousKind = sheet.task.kind;
+      const isConvertingDailyToOneOff =
+        previousKind === 'daily' && values.kind === 'one_off';
       const updated = await repository.updateTask(sheet.task.id, {
         title: values.title,
         kind: values.kind,
@@ -301,12 +310,14 @@ export function App({ repository, today }: AppProps) {
         startTime: values.startTime,
         endTime: values.endTime,
         priority: values.priority,
+        ...(isConvertingDailyToOneOff ? { isArchived: false } : {}),
       });
       setTasks((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
       if (previousKind === 'daily' && updated.kind === 'one_off') {
         removeCompletedDailyId(updated.id);
+        setCompletionsVersion((version) => version + 1);
       }
       setActionError(null);
       setNotice(
@@ -333,9 +344,15 @@ export function App({ repository, today }: AppProps) {
   };
 
   const handleDeleteTask = async (taskId: string) => {
+    const deletedWasDaily = tasks.some(
+      (item) => item.id === taskId && item.kind === 'daily',
+    );
     await repository.deleteTask(taskId);
     setTasks((prev) => prev.filter((item) => item.id !== taskId));
     removeCompletedDailyId(taskId);
+    if (deletedWasDaily) {
+      setCompletionsVersion((version) => version + 1);
+    }
     setActionError(null);
     setSheet({ open: false });
   };
@@ -409,6 +426,7 @@ export function App({ repository, today }: AppProps) {
     }
 
     const targetDate = selectedDate;
+    const targetVersion = completionsVersion;
     const toggleKey = `${task.id}::${targetDate}`;
     if (togglingDailyRef.current.has(toggleKey)) {
       return;
@@ -424,7 +442,12 @@ export function App({ repository, today }: AppProps) {
         targetDate,
       );
       setCompletionsState((prev) => {
-        if (prev === null || prev.date !== targetDate) {
+        if (
+          prev === null ||
+          prev.date !== targetDate ||
+          prev.version !== targetVersion ||
+          prev.error !== null
+        ) {
           return prev;
         }
         const nextIds = new Set(prev.completedIds);
@@ -804,11 +827,7 @@ export function App({ repository, today }: AppProps) {
 
       {sheet.open && (
         <TaskFormSheet
-          key={
-            sheet.mode === 'edit'
-              ? `edit-${sheet.task.id}`
-              : `create-${selectedDate}`
-          }
+          key={sheet.mode === 'edit' ? `edit-${sheet.task.id}` : 'create'}
           mode={sheet.mode}
           today={activeToday}
           defaultDate={selectedDate}

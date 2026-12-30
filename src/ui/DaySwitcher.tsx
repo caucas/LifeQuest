@@ -78,7 +78,7 @@ export function DaySwitcher({
               onSelectDate(value);
             }
           }}
-          className="min-h-11 min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-center text-sm font-medium tabular-nums text-zinc-100 focus:outline-none focus:ring-2 focus:ring-sky-400"
+          className="min-h-11 min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-center text-base font-medium tabular-nums text-zinc-100 focus:outline-none focus:ring-2 focus:ring-sky-400"
         />
 
         <button

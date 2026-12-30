@@ -1302,4 +1302,328 @@ describe('App — ежедневные задачи и переключение 
       ).not.toBeDisabled();
     });
   });
+
+  it('переводит выполненную one_off в daily и сохраняет чистый чекбокс после цикла daily → one_off → daily в тот же день', async () => {
+    const oneOff = await repo.createTask({
+      title: 'Вести дневник',
+      kind: 'one_off',
+      dueDate: TODAY,
+      priority: 'medium',
+    });
+    await repo.toggleOneOffTask(oneOff.id);
+
+    render(<App repository={repo} today={TODAY} />);
+    const completedTodayList = await screen.findByRole('list', {
+      name: 'Выполненные задачи на сегодня',
+    });
+    expect(
+      within(completedTodayList).getByText('Вести дневник'),
+    ).toBeInTheDocument();
+
+    // 1. Переводим выполненную разовую в ежедневную
+    fireEvent.click(screen.getByText('Вести дневник'));
+    const toDailyDialog = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.click(
+      within(toDailyDialog).getByRole('button', { name: 'Ежедневная' }),
+    );
+    expect(
+      within(toDailyDialog).queryByLabelText('Дата'),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      within(toDailyDialog).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    const activeDailyList = await screen.findByRole('list', {
+      name: 'Активные ежедневные задачи',
+    });
+    expect(
+      within(activeDailyList).getByRole('checkbox', {
+        name: 'Отметить задачу «Вести дневник» выполненной',
+      }),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    const storedAfterToDaily = (await repo.listTasks()).find(
+      (t) => t.id === oneOff.id,
+    );
+    expect(storedAfterToDaily?.kind).toBe('daily');
+    expect(storedAfterToDaily?.dueDate).toBeNull();
+    expect(storedAfterToDaily?.isCompleted).toBe(false);
+    expect(storedAfterToDaily?.completedAt).toBeNull();
+
+    // 2. Отмечаем daily выполненной на сегодня
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Отметить задачу «Вести дневник» выполненной',
+      }),
+    );
+    const completedDailyList = await screen.findByRole('list', {
+      name: 'Выполненные ежедневные задачи',
+    });
+    expect(
+      within(completedDailyList).getByRole('checkbox', {
+        name: 'Снять отметку с задачи «Вести дневник»',
+      }),
+    ).toHaveAttribute('aria-checked', 'true');
+
+    // 3. Переводим daily → one_off
+    fireEvent.click(screen.getByText('Вести дневник'));
+    const toOneOffDialog = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.click(
+      within(toOneOffDialog).getByRole('button', { name: 'Разовая' }),
+    );
+    fireEvent.click(
+      within(toOneOffDialog).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    const activeTodayList = await screen.findByRole('list', {
+      name: 'Активные задачи на сегодня',
+    });
+    expect(within(activeTodayList).getByText('Вести дневник')).toBeInTheDocument();
+    expect(await repo.listDailyCompletionsByDate(TODAY)).toHaveLength(0);
+
+    // 4. Снова переводим one_off → daily в тот же день — чекбокс остаётся чистым
+    fireEvent.click(screen.getByText('Вести дневник'));
+    const backToDailyDialog = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.click(
+      within(backToDailyDialog).getByRole('button', { name: 'Ежедневная' }),
+    );
+    fireEvent.click(
+      within(backToDailyDialog).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    const cleanDailyList = await screen.findByRole('list', {
+      name: 'Активные ежедневные задачи',
+    });
+    expect(
+      within(cleanDailyList).getByRole('checkbox', {
+        name: 'Отметить задачу «Вести дневник» выполненной',
+      }),
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(
+      screen.queryByRole('list', { name: 'Выполненные ежедневные задачи' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('при быстром возврате Сегодня → Завтра → Сегодня до ответа Завтра не использует устаревшее состояние Сегодня и отбрасывает устаревший toggle', async () => {
+    const dailyTask: Task = {
+      id: 'daily-roundtrip',
+      title: 'Растяжка',
+      kind: 'daily',
+      dueDate: null,
+      startTime: '08:00',
+      endTime: null,
+      priority: 'medium',
+      isCompleted: false,
+      completedAt: null,
+      isArchived: false,
+      createdAt: '2026-12-30T08:00:00.000Z',
+      updatedAt: '2026-12-30T08:00:00.000Z',
+    };
+
+    const pendingByDate = new Map<
+      string,
+      Array<
+        (
+          value: Array<{
+            id: string;
+            taskId: string;
+            date: string;
+            completedAt: string;
+          }>,
+        ) => void
+      >
+    >();
+
+    const listDailyCompletionsByDate = vi.fn(
+      (date: string) =>
+        new Promise<
+          Array<{
+            id: string;
+            taskId: string;
+            date: string;
+            completedAt: string;
+          }>
+        >((resolve) => {
+          const queue = pendingByDate.get(date) ?? [];
+          queue.push(resolve);
+          pendingByDate.set(date, queue);
+        }),
+    );
+
+    let resolveStaleToggle: ((completed: boolean) => void) | undefined;
+    const toggleDailyCompletion = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveStaleToggle = resolve;
+        }),
+    );
+
+    const stubRepo = createStubRepository({
+      listTasks: vi.fn(async () => [dailyTask]),
+      listDailyCompletionsByDate,
+      toggleDailyCompletion,
+    });
+
+    render(<App repository={stubRepo} today={TODAY} />);
+    await screen.findByText('Растяжка');
+
+    // Исходная загрузка «Сегодня» (v0) — задача отмечена выполненной
+    pendingByDate.get(TODAY)?.shift()?.([
+      {
+        id: `${dailyTask.id}_${TODAY}`,
+        taskId: dailyTask.id,
+        date: TODAY,
+        completedAt: '2026-12-30T08:05:00.000Z',
+      },
+    ]);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('checkbox', {
+          name: 'Снять отметку с задачи «Растяжка»',
+        }),
+      ).not.toBeDisabled();
+    });
+
+    // 1. Быстро переключаемся Сегодня → Завтра → Сегодня до ответа «Завтра» (без летящего toggle)
+    fireEvent.click(screen.getByRole('button', { name: 'Завтра' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
+
+    // Пока новый запрос за «Сегодня» (v2) в полёте, старое состояние «Сегодня» (v0) не считается готовым
+    expect(screen.getByText('Обновление отметок…')).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Отметить задачу «Растяжка» выполненной',
+      }),
+    ).toBeDisabled();
+
+    // Устаревший ответ за «Завтра» (v1) игнорируется
+    pendingByDate.get('2026-12-31')?.shift()?.([
+      {
+        id: `${dailyTask.id}_2026-12-31`,
+        taskId: dailyTask.id,
+        date: '2026-12-31',
+        completedAt: '2026-12-31T08:05:00.000Z',
+      },
+    ]);
+    expect(screen.getByText('Обновление отметок…')).toBeInTheDocument();
+
+    // Свежий ответ за «Сегодня» (v2) возвращает пустой список отметок — чекбокс разблокирован и чист
+    pendingByDate.get(TODAY)?.shift()?.([]);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('checkbox', {
+          name: 'Отметить задачу «Растяжка» выполненной',
+        }),
+      ).not.toBeDisabled();
+    });
+    expect(
+      screen.queryByText('Обновление отметок…'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Отметить задачу «Растяжка» выполненной',
+      }),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    // 2. Запускаем toggle на «Сегодня» (v2), уходим Завтра → Сегодня (v4), и проверяем отбрасывание устаревшего toggle
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Отметить задачу «Растяжка» выполненной',
+      }),
+    );
+    expect(toggleDailyCompletion).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Завтра' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сегодня' }));
+    pendingByDate.get(TODAY)?.shift()?.([]);
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Обновление отметок…'),
+      ).not.toBeInTheDocument();
+    });
+
+    // Опоздавший результат toggle из v2 (true) отбрасывается из-за несовпадения version
+    resolveStaleToggle?.(true);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('checkbox', {
+          name: 'Отметить задачу «Растяжка» выполненной',
+        }),
+      ).not.toBeDisabled();
+    });
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Отметить задачу «Растяжка» выполненной',
+      }),
+    ).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('при переводе архивной daily-задачи в one_off снимает isArchived и показывает задачу в списке', async () => {
+    const habit = await repo.createTask({
+      title: 'Вечерний обзор',
+      kind: 'daily',
+      priority: 'high',
+    });
+
+    render(<App repository={repo} today={TODAY} />);
+    fireEvent.click(await screen.findByText('Вечерний обзор'));
+
+    const editDialog = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+
+    // Архивируем задачу в хранилище до сохранения конвертации daily → one_off
+    await repo.updateTask(habit.id, { isArchived: true });
+    expect((await repo.listTasks())[0]?.isArchived).toBe(true);
+
+    fireEvent.click(within(editDialog).getByRole('button', { name: 'Разовая' }));
+    fireEvent.click(
+      within(editDialog).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    const activeTodayList = await screen.findByRole('list', {
+      name: 'Активные задачи на сегодня',
+    });
+    expect(
+      within(activeTodayList).getByText('Вечерний обзор'),
+    ).toBeInTheDocument();
+
+    const updated = (await repo.listTasks()).find((t) => t.id === habit.id);
+    expect(updated?.kind).toBe('one_off');
+    expect(updated?.dueDate).toBe(TODAY);
+    expect(updated?.isArchived).toBe(false);
+  });
+
+  it('сохраняет введённый текст в открытой форме создания при смене суток в полночь', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 30, 23, 59, 50, 0));
+      const stubRepo = createStubRepository();
+      render(<App repository={stubRepo} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить задачу' }));
+      const dialog = screen.getByRole('dialog', { name: 'Новая задача' });
+      const titleInput = within(dialog).getByLabelText('Название');
+      fireEvent.change(titleInput, { target: { value: 'Не терять черновик' } });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Четверг, 31 декабря' }),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByLabelText('Название')).toHaveValue(
+        'Не терять черновик',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
