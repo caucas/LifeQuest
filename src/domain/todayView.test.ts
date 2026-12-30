@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from './task';
-import { formatTaskTimeInterval, selectTodayOneOffTasks } from './todayView';
+import {
+  formatTaskTimeInterval,
+  selectDailyTasksForDate,
+  selectDayOneOffTasks,
+  selectTodayOneOffTasks,
+} from './todayView';
 
 function makeTask(overrides: Partial<Task> & { id: string }): Task {
   return {
@@ -192,6 +197,134 @@ describe('selectTodayOneOffTasks', () => {
       'active-notime-low',
       'done-0800',
       'done-notime',
+    ]);
+  });
+});
+
+describe('selectDayOneOffTasks', () => {
+  const TODAY = '2026-12-30';
+
+  it('возвращает просроченные только когда selectedDate === today и скрывает их на других днях', () => {
+    const tasks: Task[] = [
+      makeTask({ id: 'overdue-28', dueDate: '2026-12-28' }),
+      makeTask({ id: 'yesterday-open', dueDate: '2026-12-29' }),
+      makeTask({
+        id: 'yesterday-done',
+        dueDate: '2026-12-29',
+        isCompleted: true,
+      }),
+      makeTask({ id: 'today-open', dueDate: TODAY }),
+      makeTask({ id: 'tomorrow-open', dueDate: '2026-12-31' }),
+    ];
+
+    const todayView = selectDayOneOffTasks(tasks, TODAY, TODAY);
+    expect(todayView.overdue.map((t) => t.id)).toEqual([
+      'overdue-28',
+      'yesterday-open',
+    ]);
+    expect(todayView.dayAll.map((t) => t.id)).toEqual(['today-open']);
+
+    const yesterdayView = selectDayOneOffTasks(tasks, '2026-12-29', TODAY);
+    expect(yesterdayView.overdue).toEqual([]);
+    expect(yesterdayView.dayActive.map((t) => t.id)).toEqual(['yesterday-open']);
+    expect(yesterdayView.dayCompleted.map((t) => t.id)).toEqual([
+      'yesterday-done',
+    ]);
+
+    const tomorrowView = selectDayOneOffTasks(tasks, '2026-12-31', TODAY);
+    expect(tomorrowView.overdue).toEqual([]);
+    expect(tomorrowView.dayActive.map((t) => t.id)).toEqual(['tomorrow-open']);
+    expect(tomorrowView.dayCompleted).toEqual([]);
+  });
+});
+
+describe('selectDailyTasksForDate', () => {
+  it('отбирает только неархивные daily-задачи, разделяет активные/выполненные и сортирует по времени, приоритету и createdAt', () => {
+    const tasks: Task[] = [
+      makeTask({ id: 'one-off', kind: 'one_off', dueDate: '2026-12-30' }),
+      makeTask({
+        id: 'daily-archived',
+        kind: 'daily',
+        dueDate: null,
+        isArchived: true,
+      }),
+      makeTask({
+        id: 'daily-done-1000',
+        kind: 'daily',
+        dueDate: null,
+        startTime: '10:00',
+        priority: 'low',
+        createdAt: '2026-12-30T08:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-done-0700',
+        kind: 'daily',
+        dueDate: null,
+        startTime: '07:00',
+        priority: 'medium',
+        createdAt: '2026-12-30T09:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-notime-low',
+        kind: 'daily',
+        dueDate: null,
+        priority: 'low',
+        createdAt: '2026-12-30T06:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-notime-high-late',
+        kind: 'daily',
+        dueDate: null,
+        priority: 'high',
+        createdAt: '2026-12-30T09:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-notime-high-early',
+        kind: 'daily',
+        dueDate: null,
+        priority: 'high',
+        createdAt: '2026-12-30T07:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-0830-medium',
+        kind: 'daily',
+        dueDate: null,
+        startTime: '08:30',
+        priority: 'medium',
+        createdAt: '2026-12-30T08:00:00.000Z',
+      }),
+      makeTask({
+        id: 'daily-0830-high',
+        kind: 'daily',
+        dueDate: null,
+        startTime: '08:30',
+        priority: 'high',
+        createdAt: '2026-12-30T09:00:00.000Z',
+      }),
+    ];
+
+    const completedIds = new Set(['daily-done-1000', 'daily-done-0700']);
+    const result = selectDailyTasksForDate(tasks, completedIds);
+
+    expect(result.active.map((t) => t.id)).toEqual([
+      'daily-0830-high',
+      'daily-0830-medium',
+      'daily-notime-high-early',
+      'daily-notime-high-late',
+      'daily-notime-low',
+    ]);
+    expect(result.completed.map((t) => t.id)).toEqual([
+      'daily-done-0700',
+      'daily-done-1000',
+    ]);
+    expect(result.all.map((t) => t.id)).toEqual([
+      'daily-0830-high',
+      'daily-0830-medium',
+      'daily-notime-high-early',
+      'daily-notime-high-late',
+      'daily-notime-low',
+      'daily-done-0700',
+      'daily-done-1000',
     ]);
   });
 });

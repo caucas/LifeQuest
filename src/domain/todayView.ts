@@ -72,6 +72,73 @@ export interface TodayOneOffView {
   todayAll: Task[];
 }
 
+export interface DayOneOffView {
+  /** Невыполненные просроченные разовые задачи — только при `selectedDate === today`. */
+  overdue: Task[];
+  /** Невыполненные разовые задачи на `selectedDate`. */
+  dayActive: Task[];
+  /** Выполненные разовые задачи на `selectedDate` (выносятся вниз списка). */
+  dayCompleted: Task[];
+  /** Все разовые задачи на `selectedDate`: активные сверху, выполненные внизу. */
+  dayAll: Task[];
+}
+
+export interface DailyTasksView {
+  /** Невыполненные на выбранную дату ежедневные задачи. */
+  active: Task[];
+  /** Выполненные на выбранную дату ежедневные задачи (визуально отделены ниже). */
+  completed: Task[];
+  /** Все неархивные ежедневные задачи: активные сверху, выполненные внизу. */
+  all: Task[];
+}
+
+/**
+ * Отбирает неархивные разовые задачи для выбранного дня `selectedDate` и детерминированно сортирует их.
+ * Блок просроченных (`dueDate < today`) заполняется ТОЛЬКО когда `selectedDate === today`.
+ */
+export function selectDayOneOffTasks(
+  tasks: readonly Task[],
+  selectedDate: string,
+  today: string,
+): DayOneOffView {
+  const overdue: Task[] = [];
+  const dayActive: Task[] = [];
+  const dayCompleted: Task[] = [];
+  const includeOverdue = selectedDate === today;
+
+  for (const task of tasks) {
+    if (task.kind !== 'one_off' || task.isArchived || task.dueDate === null) {
+      continue;
+    }
+
+    if (includeOverdue && task.dueDate < today) {
+      if (!task.isCompleted) {
+        overdue.push(task);
+      }
+      continue;
+    }
+
+    if (task.dueDate === selectedDate) {
+      if (task.isCompleted) {
+        dayCompleted.push(task);
+      } else {
+        dayActive.push(task);
+      }
+    }
+  }
+
+  overdue.sort(compareOverdueTasks);
+  dayActive.sort(compareByTimePriorityCreatedAt);
+  dayCompleted.sort(compareByTimePriorityCreatedAt);
+
+  return {
+    overdue,
+    dayActive,
+    dayCompleted,
+    dayAll: [...dayActive, ...dayCompleted],
+  };
+}
+
 /**
  * Отбирает неархивные разовые задачи для экрана «Сегодня» и детерминированно сортирует их.
  */
@@ -79,40 +146,48 @@ export function selectTodayOneOffTasks(
   tasks: readonly Task[],
   today: string,
 ): TodayOneOffView {
-  const overdue: Task[] = [];
-  const todayActive: Task[] = [];
-  const todayCompleted: Task[] = [];
+  const { overdue, dayActive, dayCompleted, dayAll } = selectDayOneOffTasks(
+    tasks,
+    today,
+    today,
+  );
+  return {
+    overdue,
+    todayActive: dayActive,
+    todayCompleted: dayCompleted,
+    todayAll: dayAll,
+  };
+}
+
+/**
+ * Отбирает неархивные ежедневные задачи с их статусом выполнения на выбранную дату
+ * и сортирует активные и выполненные по `startTime → priority → createdAt → id`.
+ */
+export function selectDailyTasksForDate(
+  tasks: readonly Task[],
+  completedTaskIds: ReadonlySet<string>,
+): DailyTasksView {
+  const active: Task[] = [];
+  const completed: Task[] = [];
 
   for (const task of tasks) {
-    if (task.kind !== 'one_off' || task.isArchived || task.dueDate === null) {
+    if (task.kind !== 'daily' || task.isArchived) {
       continue;
     }
-
-    if (task.dueDate < today) {
-      if (!task.isCompleted) {
-        overdue.push(task);
-      }
-      continue;
-    }
-
-    if (task.dueDate === today) {
-      if (task.isCompleted) {
-        todayCompleted.push(task);
-      } else {
-        todayActive.push(task);
-      }
+    if (completedTaskIds.has(task.id)) {
+      completed.push(task);
+    } else {
+      active.push(task);
     }
   }
 
-  overdue.sort(compareOverdueTasks);
-  todayActive.sort(compareByTimePriorityCreatedAt);
-  todayCompleted.sort(compareByTimePriorityCreatedAt);
+  active.sort(compareByTimePriorityCreatedAt);
+  completed.sort(compareByTimePriorityCreatedAt);
 
   return {
-    overdue,
-    todayActive,
-    todayCompleted,
-    todayAll: [...todayActive, ...todayCompleted],
+    active,
+    completed,
+    all: [...active, ...completed],
   };
 }
 

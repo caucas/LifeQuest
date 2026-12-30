@@ -6,6 +6,7 @@ import { PRIORITY_BADGE_CLASSES, PRIORITY_LABELS } from './taskPresentation';
 export interface TaskCardProps {
   task: Task;
   today: string;
+  isCompleted?: boolean;
   isOverdue?: boolean;
   isToggling?: boolean;
   onToggle: (task: Task) => void;
@@ -15,18 +16,20 @@ export interface TaskCardProps {
 export function TaskCard({
   task,
   today,
+  isCompleted,
   isOverdue = false,
   isToggling = false,
   onToggle,
   onEdit,
 }: TaskCardProps) {
+  const completed = isCompleted ?? task.isCompleted;
   const timeLabel = formatTaskTimeInterval(task.startTime, task.endTime);
   const overdueDateLabel =
     isOverdue && task.dueDate
       ? formatShortRussianDate(task.dueDate, today)
       : null;
 
-  const containerClasses = task.isCompleted
+  const containerClasses = completed
     ? 'border-zinc-800/70 bg-zinc-900/45'
     : isOverdue
       ? 'border-rose-500/35 bg-zinc-900/95'
@@ -39,9 +42,9 @@ export function TaskCard({
       <button
         type="button"
         role="checkbox"
-        aria-checked={task.isCompleted}
+        aria-checked={completed}
         aria-label={
-          task.isCompleted
+          completed
             ? `Снять отметку с задачи «${task.title}»`
             : `Отметить задачу «${task.title}» выполненной`
         }
@@ -52,7 +55,7 @@ export function TaskCard({
         <span
           aria-hidden="true"
           className={`flex h-6 w-6 items-center justify-center rounded-lg border-2 transition-colors ${
-            task.isCompleted
+            completed
               ? 'border-emerald-400 bg-emerald-400 text-zinc-950'
               : isOverdue
                 ? 'border-rose-400/80 bg-zinc-950/60 text-transparent'
@@ -80,7 +83,7 @@ export function TaskCard({
       >
         <span
           className={`block break-words text-[15px] font-medium leading-snug [overflow-wrap:anywhere] ${
-            task.isCompleted ? 'text-zinc-400 line-through' : 'text-zinc-50'
+            completed ? 'text-zinc-400 line-through' : 'text-zinc-50'
           }`}
         >
           {task.title}

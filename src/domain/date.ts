@@ -96,3 +96,43 @@ export function formatShortRussianDate(
     ? `${date.getDate()} ${month} ${date.getFullYear()}`
     : `${date.getDate()} ${month}`;
 }
+
+/**
+ * Сдвигает локальную дату `YYYY-MM-DD` на `offsetDays` календарных дней
+ * без смещения из-за UTC и переходов на летнее/зимнее время (DST).
+ * При некорректной дате или нецелом смещении возвращает исходную строку.
+ */
+export function shiftLocalDate(dateStr: string, offsetDays: number): string {
+  if (!Number.isInteger(offsetDays)) {
+    return dateStr;
+  }
+  const date = parseLocalDateString(dateStr);
+  if (!date) {
+    return dateStr;
+  }
+  date.setHours(12, 0, 0, 0);
+  date.setDate(date.getDate() + offsetDays);
+  return toLocalDateString(date);
+}
+
+/**
+ * Возвращает подпись даты относительно `today`:
+ * «Вчера», «Сегодня», «Завтра» или короткую русскую дату (с годом при отличии от `today`).
+ */
+export function formatRelativeDayLabel(dateStr: string, today: string): string {
+  if (!isValidDateString(dateStr)) {
+    return dateStr;
+  }
+  if (isValidDateString(today)) {
+    if (dateStr === today) {
+      return 'Сегодня';
+    }
+    if (dateStr === shiftLocalDate(today, -1)) {
+      return 'Вчера';
+    }
+    if (dateStr === shiftLocalDate(today, 1)) {
+      return 'Завтра';
+    }
+  }
+  return formatShortRussianDate(dateStr, today);
+}
