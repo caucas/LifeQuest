@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  formatRelativeDayLabel,
   formatShortRussianDate,
   formatTodayHeading,
   parseLocalDateString,
+  shiftLocalDate,
   toLocalDateString,
 } from './date';
 
@@ -104,5 +106,64 @@ describe('formatShortRussianDate', () => {
     expect(formatShortRussianDate('2027-01-02', '2026-12-30')).toBe(
       '2 января 2027',
     );
+  });
+});
+
+describe('shiftLocalDate', () => {
+  it('сдвигает дату на положительное, отрицательное и нулевое число дней', () => {
+    expect(shiftLocalDate('2026-12-30', 0)).toBe('2026-12-30');
+    expect(shiftLocalDate('2026-12-30', -1)).toBe('2026-12-29');
+    expect(shiftLocalDate('2026-12-30', 1)).toBe('2026-12-31');
+    expect(shiftLocalDate('2026-12-30', 7)).toBe('2027-01-06');
+    expect(shiftLocalDate('2026-01-03', -5)).toBe('2025-12-29');
+  });
+
+  it('корректно пересекает границы месяцев, лет и високосного февраля', () => {
+    expect(shiftLocalDate('2026-12-31', 1)).toBe('2027-01-01');
+    expect(shiftLocalDate('2026-01-01', -1)).toBe('2025-12-31');
+    expect(shiftLocalDate('2028-02-28', 1)).toBe('2028-02-29');
+    expect(shiftLocalDate('2028-03-01', -1)).toBe('2028-02-29');
+    expect(shiftLocalDate('2026-03-01', -1)).toBe('2026-02-28');
+  });
+
+  it('не теряет и не дублирует день при переходе на летнее/зимнее время (DST)', () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    expect(shiftLocalDate('2026-03-08', 1)).toBe('2026-03-09');
+    expect(shiftLocalDate('2026-03-09', -1)).toBe('2026-03-08');
+    expect(shiftLocalDate('2026-11-01', 1)).toBe('2026-11-02');
+    expect(shiftLocalDate('2026-11-02', -1)).toBe('2026-11-01');
+  });
+
+  it('возвращает исходную строку для невалидной даты или нецелого смещения', () => {
+    expect(shiftLocalDate('2026-02-30', 1)).toBe('2026-02-30');
+    expect(shiftLocalDate('invalid', -1)).toBe('invalid');
+    expect(shiftLocalDate('2026-12-30', 1.5)).toBe('2026-12-30');
+    expect(shiftLocalDate('2026-12-30', Number.NaN)).toBe('2026-12-30');
+  });
+});
+
+describe('formatRelativeDayLabel', () => {
+  it('возвращает «Вчера», «Сегодня», «Завтра» относительно today (включая границу года)', () => {
+    expect(formatRelativeDayLabel('2026-12-29', '2026-12-30')).toBe('Вчера');
+    expect(formatRelativeDayLabel('2026-12-30', '2026-12-30')).toBe('Сегодня');
+    expect(formatRelativeDayLabel('2026-12-31', '2026-12-30')).toBe('Завтра');
+    expect(formatRelativeDayLabel('2027-01-01', '2026-12-31')).toBe('Завтра');
+    expect(formatRelativeDayLabel('2026-12-31', '2027-01-01')).toBe('Вчера');
+  });
+
+  it('возвращает короткую русскую дату (с годом при отличии) для остальных дней', () => {
+    expect(formatRelativeDayLabel('2026-12-28', '2026-12-30')).toBe(
+      '28 декабря',
+    );
+    expect(formatRelativeDayLabel('2027-01-02', '2026-12-30')).toBe(
+      '2 января 2027',
+    );
+    expect(formatRelativeDayLabel('2025-12-25', '2026-12-30')).toBe(
+      '25 декабря 2025',
+    );
+  });
+
+  it('возвращает исходную строку при невалидной дате', () => {
+    expect(formatRelativeDayLabel('invalid', '2026-12-30')).toBe('invalid');
   });
 });

@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatShortRussianDate, formatTodayHeading } from './domain/date';
-import type { Task } from './domain/task';
-import { selectTodayOneOffTasks } from './domain/todayView';
 import {
+  formatRelativeDayLabel,
+  formatShortRussianDate,
+  formatTodayHeading,
+} from './domain/date';
+import type { Task } from './domain/task';
+import {
+  selectDailyTasksForDate,
+  selectDayOneOffTasks,
+} from './domain/todayView';
+import { isValidDateString } from './domain/validation';
+import {
+  TaskKindMismatchError,
   TaskNotFoundError,
   type TaskRepository,
 } from './storage/taskRepository';
+import { DaySwitcher } from './ui/DaySwitcher';
 import { TaskCard } from './ui/TaskCard';
 import { TaskFormSheet, type TaskFormValues } from './ui/TaskFormSheet';
 import { formatSystemError } from './ui/taskPresentation';
@@ -22,23 +32,43 @@ type SheetState =
   | { open: true; mode: 'create' }
   | { open: true; mode: 'edit'; task: Task };
 
-const NOTICE_TIMEOUT_MS = 6000;
+interface DailyCompletionsState {
+  date: string;
+  version: number;
+  completedIds: ReadonlySet<string>;
+  error: string | null;
+}
 
-function formatOffTodayNotice(task: Task, today: string): string | null {
+const NOTICE_TIMEOUT_MS = 6000;
+const EMPTY_ID_SET: ReadonlySet<string> = new Set();
+
+function formatOffSelectedDateNotice(
+  task: Task,
+  selectedDate: string,
+  today: string,
+): string | null {
+  if (task.kind !== 'one_off' || task.isArchived) {
+    return null;
+  }
   if (task.dueDate === null) {
     return 'Задача сохранена без даты';
   }
-  if (task.dueDate > today) {
-    return `Задача сохранена на ${formatShortRussianDate(task.dueDate, today)}`;
+  if (task.dueDate === selectedDate) {
+    return null;
   }
-  if (task.dueDate < today && task.isCompleted) {
-    return `Задача сохранена на ${formatShortRussianDate(task.dueDate, today)}`;
+  if (selectedDate === today && task.dueDate < today && !task.isCompleted) {
+    return null;
   }
-  return null;
+  return `Задача сохранена на ${formatShortRussianDate(task.dueDate, today)}`;
 }
 
 export function App({ repository, today }: AppProps) {
   const activeToday = useCurrentLocalDate(today);
+  const [customSelectedDate, setCustomSelectedDate] = useState<string | null>(
+    null,
+  );
+  const selectedDate = customSelectedDate ?? activeToday;
+  const isViewingToday = selectedDate === activeToday;
 
   const [tasks, setTasks] = useState<Task[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -46,18 +76,44 @@ export function App({ repository, today }: AppProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetState>({ open: false });
-  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+
+  const [togglingOneOffIds, setTogglingOneOffIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [togglingDailyKeys, setTogglingDailyKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
 
   const [reloadCounter, setReloadCounter] = useState(0);
+  const [completionsVersion, setCompletionsVersion] = useState(0);
+  const [completionsState, setCompletionsState] =
+    useState<DailyCompletionsState | null>(null);
 
-  const togglingRef = useRef<Set<string>>(new Set());
+  const togglingOneOffRef = useRef<Set<string>>(new Set());
+  const togglingDailyRef = useRef<Set<string>>(new Set());
+
+  const handleSelectDate = useCallback(
+    (nextDate: string) => {
+      if (!isValidDateString(nextDate)) {
+        return;
+      }
+      if (nextDate !== selectedDate) {
+        setCompletionsVersion((version) => version + 1);
+      }
+      setCustomSelectedDate(nextDate === activeToday ? null : nextDate);
+    },
+    [activeToday, selectedDate],
+  );
 
   const handleRetryLoad = () => {
     setIsLoading(true);
     setLoadError(null);
     setReloadCounter((count) => count + 1);
+    setCompletionsVersion((version) => version + 1);
+  };
+
+  const handleRetryCompletions = () => {
+    setCompletionsVersion((version) => version + 1);
   };
 
   const refreshTasksSilently = useCallback(async () => {
@@ -68,6 +124,17 @@ export function App({ repository, today }: AppProps) {
       // Фоновая синхронизация не должна перетирать основную ошибку действия.
     }
   }, [repository]);
+
+  const removeCompletedDailyId = useCallback((taskId: string) => {
+    setCompletionsState((prev) => {
+      if (prev === null || !prev.completedIds.has(taskId)) {
+        return prev;
+      }
+      const nextIds = new Set(prev.completedIds);
+      nextIds.delete(taskId);
+      return { ...prev, completedIds: nextIds };
+    });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,6 +165,39 @@ export function App({ repository, today }: AppProps) {
   }, [repository, reloadCounter]);
 
   useEffect(() => {
+    let cancelled = false;
+    repository
+      .listDailyCompletionsByDate(selectedDate)
+      .then((items) => {
+        if (!cancelled) {
+          setCompletionsState({
+            date: selectedDate,
+            version: completionsVersion,
+            completedIds: new Set(items.map((item) => item.taskId)),
+            error: null,
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setCompletionsState({
+            date: selectedDate,
+            version: completionsVersion,
+            completedIds: EMPTY_ID_SET,
+            error: formatSystemError(
+              error,
+              'Не удалось загрузить отметки ежедневных задач. Попробуйте повторить.',
+            ),
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [repository, selectedDate, completionsVersion]);
+
+  useEffect(() => {
     if (notice === null) {
       return;
     }
@@ -109,17 +209,59 @@ export function App({ repository, today }: AppProps) {
     };
   }, [notice]);
 
-  const { overdue, todayActive, todayCompleted, todayAll } = useMemo(
-    () => selectTodayOneOffTasks(tasks, activeToday),
-    [tasks, activeToday],
+  const isCompletionsReady =
+    completionsState !== null &&
+    completionsState.date === selectedDate &&
+    completionsState.version === completionsVersion;
+  const isCompletionsLoading = !isCompletionsReady;
+  const completionsError = isCompletionsReady ? completionsState.error : null;
+  const completedDailyIds = isCompletionsReady
+    ? completionsState.completedIds
+    : EMPTY_ID_SET;
+
+  const { overdue, dayActive, dayCompleted, dayAll } = useMemo(
+    () => selectDayOneOffTasks(tasks, selectedDate, activeToday),
+    [tasks, selectedDate, activeToday],
   );
 
-  const todayHeading = useMemo(
-    () => formatTodayHeading(activeToday),
-    [activeToday],
+  const {
+    active: dailyActive,
+    completed: dailyCompleted,
+    all: dailyAll,
+  } = useMemo(
+    () => selectDailyTasksForDate(tasks, completedDailyIds),
+    [tasks, completedDailyIds],
   );
 
-  const isEmpty = overdue.length === 0 && todayAll.length === 0;
+  const relativeDayLabel = useMemo(
+    () => formatRelativeDayLabel(selectedDate, activeToday),
+    [selectedDate, activeToday],
+  );
+
+  const dayHeading = useMemo(
+    () => formatTodayHeading(selectedDate),
+    [selectedDate],
+  );
+
+  const shortSelectedDate = useMemo(
+    () => formatShortRussianDate(selectedDate, activeToday),
+    [selectedDate, activeToday],
+  );
+
+  const tasksSectionTitle = isViewingToday
+    ? 'Задачи на сегодня'
+    : `Задачи на ${shortSelectedDate}`;
+
+  const totalForDay = dailyAll.length + dayAll.length;
+  const completedForDay = dailyCompleted.length + dayCompleted.length;
+  const showProgressSummary =
+    !isLoading &&
+    loadError === null &&
+    totalForDay > 0 &&
+    (dailyAll.length === 0 || (isCompletionsReady && completionsError === null));
+
+  const isEmpty =
+    overdue.length === 0 && dailyAll.length === 0 && dayAll.length === 0;
 
   const handleOpenCreate = () => {
     setActionError(null);
@@ -143,35 +285,44 @@ export function App({ repository, today }: AppProps) {
     if (sheet.mode === 'create') {
       const created = await repository.createTask({
         title: values.title,
-        kind: 'one_off',
-        dueDate: values.dueDate,
+        kind: values.kind,
+        dueDate: values.kind === 'daily' ? null : values.dueDate,
         startTime: values.startTime,
         endTime: values.endTime,
         priority: values.priority,
       });
       setTasks((prev) => [...prev, created]);
       setActionError(null);
-      setNotice(formatOffTodayNotice(created, activeToday));
+      setNotice(formatOffSelectedDateNotice(created, selectedDate, activeToday));
       setSheet({ open: false });
       return;
     }
 
     try {
       const previousDueDate = sheet.task.dueDate;
+      const previousKind = sheet.task.kind;
+      const isConvertingDailyToOneOff =
+        previousKind === 'daily' && values.kind === 'one_off';
       const updated = await repository.updateTask(sheet.task.id, {
         title: values.title,
-        dueDate: values.dueDate,
+        kind: values.kind,
+        dueDate: values.kind === 'daily' ? null : values.dueDate,
         startTime: values.startTime,
         endTime: values.endTime,
         priority: values.priority,
+        ...(isConvertingDailyToOneOff ? { isArchived: false } : {}),
       });
       setTasks((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
+      if (previousKind === 'daily' && updated.kind === 'one_off') {
+        removeCompletedDailyId(updated.id);
+        setCompletionsVersion((version) => version + 1);
+      }
       setActionError(null);
       setNotice(
-        previousDueDate !== updated.dueDate
-          ? formatOffTodayNotice(updated, activeToday)
+        previousDueDate !== updated.dueDate || previousKind !== updated.kind
+          ? formatOffSelectedDateNotice(updated, selectedDate, activeToday)
           : null,
       );
       setSheet({ open: false });
@@ -193,19 +344,59 @@ export function App({ repository, today }: AppProps) {
   };
 
   const handleDeleteTask = async (taskId: string) => {
+    const deletedWasDaily = tasks.some(
+      (item) => item.id === taskId && item.kind === 'daily',
+    );
     await repository.deleteTask(taskId);
     setTasks((prev) => prev.filter((item) => item.id !== taskId));
+    removeCompletedDailyId(taskId);
+    if (deletedWasDaily) {
+      setCompletionsVersion((version) => version + 1);
+    }
     setActionError(null);
     setSheet({ open: false });
   };
 
-  const handleToggleTask = async (task: Task) => {
-    if (togglingRef.current.has(task.id)) {
+  const handleToggleArchiveTask = async (
+    taskId: string,
+    isArchived: boolean,
+  ) => {
+    try {
+      const updated = await repository.updateTask(taskId, { isArchived });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setActionError(null);
+      setNotice(
+        updated.isArchived
+          ? 'Ежедневная задача перенесена в архив'
+          : 'Ежедневная задача возвращена из архива',
+      );
+      setSheet({ open: false });
+    } catch (error: unknown) {
+      if (error instanceof TaskNotFoundError) {
+        setSheet({ open: false });
+        setNotice(null);
+        setActionError(
+          formatSystemError(
+            error,
+            'Не удалось обновить статус архивации. Попробуйте ещё раз.',
+          ),
+        );
+        void refreshTasksSilently();
+        return;
+      }
+      throw error;
+    }
+  };
+
+  const handleToggleOneOffTask = async (task: Task) => {
+    if (togglingOneOffRef.current.has(task.id)) {
       return;
     }
 
-    togglingRef.current.add(task.id);
-    setTogglingIds(new Set(togglingRef.current));
+    togglingOneOffRef.current.add(task.id);
+    setTogglingOneOffIds(new Set(togglingOneOffRef.current));
     setActionError(null);
 
     try {
@@ -224,8 +415,66 @@ export function App({ repository, today }: AppProps) {
         void refreshTasksSilently();
       }
     } finally {
-      togglingRef.current.delete(task.id);
-      setTogglingIds(new Set(togglingRef.current));
+      togglingOneOffRef.current.delete(task.id);
+      setTogglingOneOffIds(new Set(togglingOneOffRef.current));
+    }
+  };
+
+  const handleToggleDailyTask = async (task: Task) => {
+    if (isCompletionsLoading || completionsError !== null) {
+      return;
+    }
+
+    const targetDate = selectedDate;
+    const targetVersion = completionsVersion;
+    const toggleKey = `${task.id}::${targetDate}`;
+    if (togglingDailyRef.current.has(toggleKey)) {
+      return;
+    }
+
+    togglingDailyRef.current.add(toggleKey);
+    setTogglingDailyKeys(new Set(togglingDailyRef.current));
+    setActionError(null);
+
+    try {
+      const nowCompleted = await repository.toggleDailyCompletion(
+        task.id,
+        targetDate,
+      );
+      setCompletionsState((prev) => {
+        if (
+          prev === null ||
+          prev.date !== targetDate ||
+          prev.version !== targetVersion ||
+          prev.error !== null
+        ) {
+          return prev;
+        }
+        const nextIds = new Set(prev.completedIds);
+        if (nowCompleted) {
+          nextIds.add(task.id);
+        } else {
+          nextIds.delete(task.id);
+        }
+        return { ...prev, completedIds: nextIds };
+      });
+    } catch (error: unknown) {
+      setActionError(
+        formatSystemError(
+          error,
+          'Не удалось обновить статус ежедневной задачи. Попробуйте ещё раз.',
+        ),
+      );
+      if (
+        error instanceof TaskNotFoundError ||
+        error instanceof TaskKindMismatchError
+      ) {
+        void refreshTasksSilently();
+        setCompletionsVersion((version) => version + 1);
+      }
+    } finally {
+      togglingDailyRef.current.delete(toggleKey);
+      setTogglingDailyKeys(new Set(togglingDailyRef.current));
     }
   };
 
@@ -234,16 +483,21 @@ export function App({ repository, today }: AppProps) {
       <main className="mx-auto flex min-h-dvh w-full max-w-[430px] flex-col px-4 pt-5 pb-[calc(6.5rem+env(safe-area-inset-bottom))]">
         <header className="mb-5">
           <p className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-            Сегодня
+            {relativeDayLabel}
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-zinc-50">
-            {todayHeading}
+            {dayHeading}
           </h1>
-          {!isLoading && !loadError && todayAll.length > 0 && (
+          {showProgressSummary && (
             <p className="mt-1 text-sm text-zinc-400">
-              Выполнено {todayCompleted.length} из {todayAll.length}
+              Выполнено {completedForDay} из {totalForDay}
             </p>
           )}
+          <DaySwitcher
+            today={activeToday}
+            selectedDate={selectedDate}
+            onSelectDate={handleSelectDate}
+          />
         </header>
 
         {actionError !== null && (
@@ -325,7 +579,9 @@ export function App({ repository, today }: AppProps) {
               </svg>
             </div>
             <h2 className="text-lg font-semibold text-zinc-100">
-              На сегодня задач нет
+              {isViewingToday
+                ? 'На сегодня задач нет'
+                : `На ${shortSelectedDate} задач нет`}
             </h2>
             <p className="mt-2 max-w-[280px] text-sm leading-relaxed text-zinc-400">
               Нажмите кнопку «+» внизу экрана, чтобы запланировать первую задачу
@@ -334,7 +590,108 @@ export function App({ repository, today }: AppProps) {
           </section>
         ) : (
           <div className="space-y-6">
-            {overdue.length > 0 && (
+            {dailyAll.length > 0 && (
+              <section aria-labelledby="daily-tasks-heading">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <h2
+                    id="daily-tasks-heading"
+                    className="text-sm font-semibold uppercase tracking-wide text-sky-300"
+                  >
+                    Ежедневные
+                  </h2>
+                  <span className="rounded-full border border-sky-500/35 bg-sky-500/12 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-sky-200">
+                    {isCompletionsReady && completionsError === null
+                      ? `${dailyCompleted.length}/${dailyAll.length}`
+                      : dailyAll.length}
+                  </span>
+                </div>
+
+                {completionsError !== null ? (
+                  <div
+                    role="alert"
+                    className="rounded-2xl border border-rose-500/35 bg-zinc-900/90 p-4 text-center"
+                  >
+                    <p className="text-sm text-rose-100">{completionsError}</p>
+                    <button
+                      type="button"
+                      onClick={handleRetryCompletions}
+                      className="mt-3 min-h-11 rounded-xl bg-zinc-800 px-4 text-sm font-medium text-zinc-100 transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      Повторить
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {isCompletionsLoading && (
+                      <p className="text-xs text-zinc-400">
+                        Обновление отметок…
+                      </p>
+                    )}
+
+                    {dailyActive.length > 0 && (
+                      <ul
+                        aria-label="Активные ежедневные задачи"
+                        className="space-y-2"
+                      >
+                        {dailyActive.map((task) => (
+                          <TaskCard
+                            key={task.id}
+                            task={task}
+                            today={activeToday}
+                            isCompleted={false}
+                            isToggling={
+                              isCompletionsLoading ||
+                              togglingDailyKeys.has(
+                                `${task.id}::${selectedDate}`,
+                              )
+                            }
+                            onToggle={handleToggleDailyTask}
+                            onEdit={handleOpenEdit}
+                          />
+                        ))}
+                      </ul>
+                    )}
+
+                    {dailyCompleted.length > 0 && (
+                      <div
+                        className={
+                          dailyActive.length > 0
+                            ? 'border-t border-zinc-800/80 pt-3'
+                            : undefined
+                        }
+                      >
+                        <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-400">
+                          Выполненные · {dailyCompleted.length}
+                        </p>
+                        <ul
+                          aria-label="Выполненные ежедневные задачи"
+                          className="space-y-2"
+                        >
+                          {dailyCompleted.map((task) => (
+                            <TaskCard
+                              key={task.id}
+                              task={task}
+                              today={activeToday}
+                              isCompleted
+                              isToggling={
+                                isCompletionsLoading ||
+                                togglingDailyKeys.has(
+                                  `${task.id}::${selectedDate}`,
+                                )
+                              }
+                              onToggle={handleToggleDailyTask}
+                              onEdit={handleOpenEdit}
+                            />
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {isViewingToday && overdue.length > 0 && (
               <section aria-labelledby="overdue-heading">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <h2
@@ -354,8 +711,8 @@ export function App({ repository, today }: AppProps) {
                       task={task}
                       today={activeToday}
                       isOverdue
-                      isToggling={togglingIds.has(task.id)}
-                      onToggle={handleToggleTask}
+                      isToggling={togglingOneOffIds.has(task.id)}
+                      onToggle={handleToggleOneOffTask}
                       onEdit={handleOpenEdit}
                     />
                   ))}
@@ -363,63 +720,77 @@ export function App({ repository, today }: AppProps) {
               </section>
             )}
 
-            <section aria-labelledby="today-tasks-heading">
+            <section aria-labelledby="day-tasks-heading">
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <h2
-                  id="today-tasks-heading"
+                  id="day-tasks-heading"
                   className="text-sm font-semibold uppercase tracking-wide text-zinc-300"
                 >
-                  Задачи на сегодня
+                  {tasksSectionTitle}
                 </h2>
                 <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-zinc-300">
-                  {todayAll.length}
+                  {dayAll.length}
                 </span>
               </div>
 
-              {todayAll.length === 0 ? (
+              {dayAll.length === 0 ? (
                 <p className="rounded-2xl border border-zinc-800/80 bg-zinc-900/50 px-4 py-4 text-sm text-zinc-400">
-                  На сегодня задач нет — можно закрыть просроченные или добавить
-                  новую.
+                  {isViewingToday && overdue.length > 0
+                    ? 'На сегодня задач нет — можно закрыть просроченные или добавить новую.'
+                    : isViewingToday
+                      ? 'На сегодня разовых задач нет.'
+                      : `На ${shortSelectedDate} разовых задач нет.`}
                 </p>
               ) : (
                 <div className="space-y-4">
-                  {todayActive.length > 0 && (
-                    <ul aria-label="Активные задачи на сегодня" className="space-y-2">
-                      {todayActive.map((task) => (
+                  {dayActive.length > 0 && (
+                    <ul
+                      aria-label={
+                        isViewingToday
+                          ? 'Активные задачи на сегодня'
+                          : `Активные задачи на ${shortSelectedDate}`
+                      }
+                      className="space-y-2"
+                    >
+                      {dayActive.map((task) => (
                         <TaskCard
                           key={task.id}
                           task={task}
                           today={activeToday}
-                          isToggling={togglingIds.has(task.id)}
-                          onToggle={handleToggleTask}
+                          isToggling={togglingOneOffIds.has(task.id)}
+                          onToggle={handleToggleOneOffTask}
                           onEdit={handleOpenEdit}
                         />
                       ))}
                     </ul>
                   )}
 
-                  {todayCompleted.length > 0 && (
+                  {dayCompleted.length > 0 && (
                     <div
                       className={
-                        todayActive.length > 0
+                        dayActive.length > 0
                           ? 'border-t border-zinc-800/80 pt-3'
                           : undefined
                       }
                     >
                       <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-400">
-                        Выполненные · {todayCompleted.length}
+                        Выполненные · {dayCompleted.length}
                       </p>
                       <ul
-                        aria-label="Выполненные задачи на сегодня"
+                        aria-label={
+                          isViewingToday
+                            ? 'Выполненные задачи на сегодня'
+                            : `Выполненные задачи на ${shortSelectedDate}`
+                        }
                         className="space-y-2"
                       >
-                        {todayCompleted.map((task) => (
+                        {dayCompleted.map((task) => (
                           <TaskCard
                             key={task.id}
                             task={task}
                             today={activeToday}
-                            isToggling={togglingIds.has(task.id)}
-                            onToggle={handleToggleTask}
+                            isToggling={togglingOneOffIds.has(task.id)}
+                            onToggle={handleToggleOneOffTask}
                             onEdit={handleOpenEdit}
                           />
                         ))}
@@ -459,10 +830,14 @@ export function App({ repository, today }: AppProps) {
           key={sheet.mode === 'edit' ? `edit-${sheet.task.id}` : 'create'}
           mode={sheet.mode}
           today={activeToday}
+          defaultDate={selectedDate}
           initialTask={sheet.mode === 'edit' ? sheet.task : undefined}
           onClose={handleCloseSheet}
           onSubmit={handleSubmitForm}
           onDelete={sheet.mode === 'edit' ? handleDeleteTask : undefined}
+          onToggleArchive={
+            sheet.mode === 'edit' ? handleToggleArchiveTask : undefined
+          }
         />
       )}
     </div>
