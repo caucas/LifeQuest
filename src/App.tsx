@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  formatShortRussianDate,
-  formatTodayHeading,
-  toLocalDateString,
-} from './domain/date';
+import { formatShortRussianDate, formatTodayHeading } from './domain/date';
 import type { Task } from './domain/task';
 import { selectTodayOneOffTasks } from './domain/todayView';
 import {
@@ -13,6 +9,7 @@ import {
 import { TaskCard } from './ui/TaskCard';
 import { TaskFormSheet, type TaskFormValues } from './ui/TaskFormSheet';
 import { formatSystemError } from './ui/taskPresentation';
+import { useCurrentLocalDate } from './ui/useCurrentLocalDate';
 
 export interface AppProps {
   repository: TaskRepository;
@@ -27,22 +24,21 @@ type SheetState =
 
 const NOTICE_TIMEOUT_MS = 6000;
 
-function formatOffTodayNotice(
-  dueDate: string | null,
-  today: string,
-): string | null {
-  if (dueDate === null) {
+function formatOffTodayNotice(task: Task, today: string): string | null {
+  if (task.dueDate === null) {
     return 'Задача сохранена без даты';
   }
-  if (dueDate !== today) {
-    return `Задача сохранена на ${formatShortRussianDate(dueDate, today)}`;
+  if (task.dueDate > today) {
+    return `Задача сохранена на ${formatShortRussianDate(task.dueDate, today)}`;
+  }
+  if (task.dueDate < today && task.isCompleted) {
+    return `Задача сохранена на ${formatShortRussianDate(task.dueDate, today)}`;
   }
   return null;
 }
 
 export function App({ repository, today }: AppProps) {
-  const [defaultToday] = useState(() => toLocalDateString());
-  const activeToday = today ?? defaultToday;
+  const activeToday = useCurrentLocalDate(today);
 
   const [tasks, setTasks] = useState<Task[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -155,12 +151,13 @@ export function App({ repository, today }: AppProps) {
       });
       setTasks((prev) => [...prev, created]);
       setActionError(null);
-      setNotice(formatOffTodayNotice(created.dueDate, activeToday));
+      setNotice(formatOffTodayNotice(created, activeToday));
       setSheet({ open: false });
       return;
     }
 
     try {
+      const previousDueDate = sheet.task.dueDate;
       const updated = await repository.updateTask(sheet.task.id, {
         title: values.title,
         dueDate: values.dueDate,
@@ -172,11 +169,24 @@ export function App({ repository, today }: AppProps) {
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
       setActionError(null);
-      setNotice(formatOffTodayNotice(updated.dueDate, activeToday));
+      setNotice(
+        previousDueDate !== updated.dueDate
+          ? formatOffTodayNotice(updated, activeToday)
+          : null,
+      );
       setSheet({ open: false });
     } catch (error: unknown) {
       if (error instanceof TaskNotFoundError) {
+        setSheet({ open: false });
+        setNotice(null);
+        setActionError(
+          formatSystemError(
+            error,
+            'Не удалось сохранить задачу. Попробуйте ещё раз.',
+          ),
+        );
         void refreshTasksSilently();
+        return;
       }
       throw error;
     }

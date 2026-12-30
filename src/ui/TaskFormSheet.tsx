@@ -30,6 +30,14 @@ export interface TaskFormSheetProps {
 
 type FieldErrors = Partial<Record<ValidationField, string>>;
 
+const FORM_FIELD_SLOTS: ReadonlySet<ValidationField> = new Set([
+  'title',
+  'dueDate',
+  'startTime',
+  'endTime',
+  'priority',
+]);
+
 function toNullable(value: string): string | null {
   return value.trim() === '' ? null : value;
 }
@@ -120,12 +128,22 @@ export function TaskFormSheet({
     } catch (error: unknown) {
       if (error instanceof TaskValidationError) {
         const nextErrors: FieldErrors = {};
+        const unmatchedMessages: string[] = [];
         for (const issue of error.issues) {
-          if (nextErrors[issue.field] === undefined) {
-            nextErrors[issue.field] = issue.message;
+          if (FORM_FIELD_SLOTS.has(issue.field)) {
+            if (nextErrors[issue.field] === undefined) {
+              nextErrors[issue.field] = issue.message;
+            }
+          } else {
+            unmatchedMessages.push(issue.message);
           }
         }
         setFieldErrors(nextErrors);
+        if (unmatchedMessages.length > 0) {
+          setFormError(unmatchedMessages.join(' '));
+        } else if (Object.keys(nextErrors).length === 0) {
+          setFormError('Проверьте корректность заполненных полей.');
+        }
       } else {
         setFormError(
           formatSystemError(
@@ -400,7 +418,7 @@ export function TaskFormSheet({
                     htmlFor="task-end-time"
                     className="mb-1.5 block text-sm font-medium text-zinc-200"
                   >
-                    Время конца
+                    Время окончания
                   </label>
                   <input
                     id="task-end-time"
@@ -426,14 +444,14 @@ export function TaskFormSheet({
                     <button
                       type="button"
                       disabled={isBusy}
-                      aria-label="Очистить время конца"
+                      aria-label="Очистить время окончания"
                       onClick={() => {
                         setEndTime('');
                         clearFieldError('endTime');
                       }}
                       className="mt-1.5 min-h-11 w-full rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:opacity-50"
                     >
-                      Очистить конец
+                      Очистить окончание
                     </button>
                   )}
                   {fieldErrors.endTime && (

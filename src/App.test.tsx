@@ -9,6 +9,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { Task } from './domain/task';
+import { TaskValidationError } from './domain/validation';
 import { LifeQuestDB } from './storage/db';
 import { DexieTaskRepository } from './storage/dexieTaskRepository';
 import {
@@ -97,7 +98,7 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
     fireEvent.change(within(dialog).getByLabelText('Время начала'), {
       target: { value: '09:00' },
     });
-    fireEvent.change(within(dialog).getByLabelText('Время конца'), {
+    fireEvent.change(within(dialog).getByLabelText('Время окончания'), {
       target: { value: '10:30' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Высокий' }));
@@ -112,7 +113,7 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('показывает уведомление при сохранении задачи без даты и на другую дату', async () => {
+  it('показывает уведомление при сохранении задачи без даты и на будущую дату, но не для видимых просроченных', async () => {
     render(<App repository={repo} today={TODAY} />);
     await screen.findByText('На сегодня задач нет');
 
@@ -147,10 +148,57 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
     expect(
       await screen.findByText('Задача сохранена на 31 декабря'),
     ).toBeInTheDocument();
-    expect(await repo.listTasks()).toHaveLength(2);
+
+    // 3. Создание просроченной задачи (видна в блоке «Просроченные» — уведомления нет)
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить задачу' }));
+    const dialog3 = screen.getByRole('dialog', { name: 'Новая задача' });
+    fireEvent.change(within(dialog3).getByLabelText('Название'), {
+      target: { value: 'Оплатить счёт' },
+    });
+    fireEvent.change(within(dialog3).getByLabelText('Дата'), {
+      target: { value: '2026-12-28' },
+    });
+    fireEvent.click(within(dialog3).getByRole('button', { name: 'Сохранить' }));
+
+    expect(await screen.findByText('Оплатить счёт')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // 4. Переименование просроченной задачи без смены даты — уведомление не появляется
+    fireEvent.click(screen.getByText('Оплатить счёт'));
+    const editOverdue = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.change(within(editOverdue).getByLabelText('Название'), {
+      target: { value: 'Оплатить счёт срочно' },
+    });
+    fireEvent.click(
+      within(editOverdue).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    expect(
+      await screen.findByText('Оплатить счёт срочно'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    // 5. Перенос просроченной задачи на будущую дату — задача уходит с экрана, уведомление появляется
+    fireEvent.click(screen.getByText('Оплатить счёт срочно'));
+    const moveOverdue = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.change(within(moveOverdue).getByLabelText('Дата'), {
+      target: { value: '2027-01-02' },
+    });
+    fireEvent.click(
+      within(moveOverdue).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    expect(
+      await screen.findByText('Задача сохранена на 2 января 2027'),
+    ).toBeInTheDocument();
+    expect(await repo.listTasks()).toHaveLength(3);
   });
 
-  it('показывает ошибки TaskValidationError у полей формы и позволяет очистить время', async () => {
+  it('показывает ошибки TaskValidationError у полей формы, сбрасывает их при правке и позволяет очистить время', async () => {
     render(<App repository={repo} today={TODAY} />);
     await screen.findByText('На сегодня задач нет');
 
@@ -158,7 +206,7 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
     const dialog = screen.getByRole('dialog', { name: 'Новая задача' });
 
     // Пустое название + время окончания без времени начала
-    fireEvent.change(within(dialog).getByLabelText('Время конца'), {
+    fireEvent.change(within(dialog).getByLabelText('Время окончания'), {
       target: { value: '10:00' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
@@ -175,18 +223,38 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
       'aria-invalid',
       'true',
     );
-    expect(within(dialog).getByLabelText('Время конца')).toHaveAttribute(
+    expect(within(dialog).getByLabelText('Время окончания')).toHaveAttribute(
       'aria-invalid',
       'true',
     );
 
-    // Время окончания раньше времени начала
+    // Правка названия сразу сбрасывает ошибку названия
     fireEvent.change(within(dialog).getByLabelText('Название'), {
       target: { value: 'Проверить почту' },
     });
+    expect(
+      within(dialog).queryByText('Название не может быть пустым.'),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Название')).toHaveAttribute(
+      'aria-invalid',
+      'false',
+    );
+
+    // Изменение времени начала сразу сбрасывает ошибку времени окончания
     fireEvent.change(within(dialog).getByLabelText('Время начала'), {
       target: { value: '11:00' },
     });
+    expect(
+      within(dialog).queryByText(
+        'Нельзя указать время окончания без времени начала.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Время окончания')).toHaveAttribute(
+      'aria-invalid',
+      'false',
+    );
+
+    // Время окончания раньше времени начала
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
     expect(
@@ -195,11 +263,16 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
       ),
     ).toBeInTheDocument();
 
-    // Очищаем время конца и сохраняем задачу только со временем начала
+    // Очищаем время окончания и сохраняем задачу только со временем начала
     fireEvent.click(
-      within(dialog).getByRole('button', { name: 'Очистить время конца' }),
+      within(dialog).getByRole('button', { name: 'Очистить время окончания' }),
     );
-    expect(within(dialog).getByLabelText('Время конца')).toHaveValue('');
+    expect(within(dialog).getByLabelText('Время окончания')).toHaveValue('');
+    expect(
+      within(dialog).queryByText(
+        'Время окончания должно быть позже времени начала (в пределах одного дня).',
+      ),
+    ).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
     expect(await screen.findByText('Проверить почту')).toBeInTheDocument();
@@ -275,7 +348,9 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
       within(editDialog).getByRole('button', { name: 'Очистить время начала' }),
     );
     fireEvent.click(
-      within(editDialog).getByRole('button', { name: 'Очистить время конца' }),
+      within(editDialog).getByRole('button', {
+        name: 'Очистить время окончания',
+      }),
     );
     fireEvent.click(
       within(editDialog).getByRole('button', { name: 'Высокий' }),
@@ -447,6 +522,14 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
       within(dialog).getByRole('button', { name: 'Сохранение…' }),
     ).toBeDisabled();
 
+    // Во время сохранения панель нельзя закрыть ни по Escape, ни кликом по фону
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(dialog.parentElement).not.toBeNull();
+    fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+    expect(
+      screen.getByRole('dialog', { name: 'Новая задача' }),
+    ).toBeInTheDocument();
+
     resolveCreate?.({
       id: 'created-1',
       title: 'Не дублировать',
@@ -486,6 +569,81 @@ describe('App — экран «Сегодня» (Этап 2)', () => {
     resolveDelete?.();
 
     expect(await screen.findByText('На сегодня задач нет')).toBeInTheDocument();
+  });
+
+  it('закрывает форму, обновляет список и показывает сообщение на главном экране при TaskNotFoundError на сохранении', async () => {
+    const rawSecretId = '550e8400-e29b-41d4-a716-446655440001';
+    const existingTask: Task = {
+      id: rawSecretId,
+      title: 'Уже удалённая задача',
+      kind: 'one_off',
+      dueDate: TODAY,
+      startTime: null,
+      endTime: null,
+      priority: 'medium',
+      isCompleted: false,
+      completedAt: null,
+      isArchived: false,
+      createdAt: '2026-12-30T08:00:00.000Z',
+      updatedAt: '2026-12-30T08:00:00.000Z',
+    };
+
+    const listTasks = vi
+      .fn<TaskRepository['listTasks']>()
+      .mockResolvedValueOnce([existingTask])
+      .mockResolvedValueOnce([]);
+    const updateTask = vi
+      .fn<TaskRepository['updateTask']>()
+      .mockRejectedValueOnce(new TaskNotFoundError(rawSecretId));
+
+    const stubRepo = createStubRepository({ listTasks, updateTask });
+    render(<App repository={stubRepo} today={TODAY} />);
+
+    fireEvent.click(await screen.findByText('Уже удалённая задача'));
+    const editDialog = screen.getByRole('dialog', {
+      name: 'Редактирование задачи',
+    });
+    fireEvent.change(within(editDialog).getByLabelText('Название'), {
+      target: { value: 'Новое название' },
+    });
+    fireEvent.click(
+      within(editDialog).getByRole('button', { name: 'Сохранить' }),
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Задача больше не существует. Список обновлён.',
+    );
+    expect(alert.textContent).not.toContain(rawSecretId);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(await screen.findByText('На сегодня задач нет')).toBeInTheDocument();
+    expect(listTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it('выводит ошибку TaskValidationError для поля без отдельного слота в общий блок ошибок формы', async () => {
+    const createTask = vi.fn<TaskRepository['createTask']>().mockRejectedValueOnce(
+      new TaskValidationError([
+        {
+          field: 'kind',
+          code: 'INVALID_KIND',
+          message: 'Неизвестный тип задачи.',
+        },
+      ]),
+    );
+
+    const stubRepo = createStubRepository({ createTask });
+    render(<App repository={stubRepo} today={TODAY} />);
+    await screen.findByText('На сегодня задач нет');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить задачу' }));
+    const dialog = screen.getByRole('dialog', { name: 'Новая задача' });
+    fireEvent.change(within(dialog).getByLabelText('Название'), {
+      target: { value: 'Задача' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    const formAlert = await within(dialog).findByRole('alert');
+    expect(formAlert).toHaveTextContent('Неизвестный тип задачи.');
   });
 
   it('отображает понятные русские сообщения при системных ошибках без сырого error.message и UUID', async () => {
